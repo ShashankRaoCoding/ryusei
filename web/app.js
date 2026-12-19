@@ -344,21 +344,38 @@ function frameAt(time) {
   return slides[slides.length - 1].objects;
 }
 
-function play({ record = false } = {}) {
+// Recording formats the browser can encode itself while playing.
+const VIDEO = {
+  webm: ["video/webm;codecs=vp9", "video/webm"],
+  mp4: ["video/mp4;codecs=avc1.640028", "video/mp4;codecs=avc1", "video/mp4"],
+};
+
+function download(blob, ext) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `ryusei.${ext}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+function exportAs(fmt) {
+  if (fmt === "gif") return exportGif();
+  const type = VIDEO[fmt].find(t => MediaRecorder.isTypeSupported(t));
+  if (!type) return setStatus(`${fmt.toUpperCase()} not supported in this browser`);
+  play({ record: { type, ext: fmt } });
+}
+
+function play({ record = null } = {}) {
   if (playing || scene.slides.length === 0) return;
   playing = true;
   scene.slides.forEach(s => s.objects.forEach(o => o.type === "text" && measureText(o)));
 
   let recorder = null, chunks = [];
   if (record) {
-    const type = ["video/webm;codecs=vp9", "video/webm"].find(t => MediaRecorder.isTypeSupported(t));
-    recorder = new MediaRecorder(canvas.captureStream(60), { mimeType: type, videoBitsPerSecond: 8e6 });
+    recorder = new MediaRecorder(canvas.captureStream(60), { mimeType: record.type, videoBitsPerSecond: 8e6 });
     recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
     recorder.onstop = () => {
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob(chunks, { type: "video/webm" }));
-      a.download = "ryusei.webm";
-      a.click();
+      download(new Blob(chunks, { type: record.type.split(";")[0] }), record.ext);
       setStatus("Exported");
     };
     recorder.start();
@@ -376,6 +393,139 @@ function play({ record = false } = {}) {
     setTimeout(render, record ? 0 : 400);
   };
   requestAnimationFrame(tick);
+}
+
+// ---------- GIF export ----------
+// Frames are rendered one by one (not recorded live), so none are dropped.
+// Each frame gets its own 256-colour palette; frames during a hold are
+// identical, so they're merged into one frame with a longer delay.
+
+const GIF_W = 640, GIF_H = 360, GIF_FPS = 20;
+
+async function exportGif() {
+  if (playing) return;
+  playing = true;
+  try {
+    scene.slides.forEach(s => s.objects.forEach(o => o.type === "text" && measureText(o)));
+    const off = document.createElement("canvas");
+    off.width = GIF_W; off.height = GIF_H;
+    const octx = off.getContext("2d", { willReadFrequently: true });
+    const gif = new GifWriter(GIF_W, GIF_H);
+    const total = timeline(), n = Math.max(1, Math.round(total * GIF_FPS));
+    let pending = null, last = null;            // frame waiting for its delay
+    for (let i = 0; i <= n; i++) {
+      const objs = frameAt(Math.min(i / GIF_FPS, total));
+      if (objs === last && pending) { pending.delay += 100 / GIF_FPS; continue; }   // same slide still holding
+      if (pending) gif.frame(pending.pixels, Math.round(pending.delay));
+      drawFrame(octx, objs, GIF_W / W);
+      pending = { pixels: octx.getImageData(0, 0, GIF_W, GIF_H).data, delay: 100 / GIF_FPS };
+      last = objs;
+      if (i % 5 === 0) { setStatus(`GIF ${Math.round((i / n) * 100)}%`); await new Promise(r => setTimeout(r)); }
+    }
+    gif.frame(pending.pixels, Math.round(pending.delay));
+    download(new Blob([gif.finish()], { type: "image/gif" }), "gif");
+    setStatus("Exported");
+  } finally {
+    playing = false;
+    render();
+  }
+}
+
+class GifWriter {
+  constructor(w, h) {
+    this.w = w; this.h = h;
+    this.bytes = [];
+    this.put("GIF89a");
+    this.u16(w); this.u16(h);
+    this.bytes.push(0, 0, 0);                                     // no global palette
+    this.bytes.push(0x21, 0xff, 11); this.put("NETSCAPE2.0");     // loop forever
+    this.bytes.push(3, 1, 0, 0, 0);
+  }
+  put(str) { for (const ch of str) this.bytes.push(ch.charCodeAt(0)); }
+  u16(v) { this.bytes.push(v & 255, (v >> 8) & 255); }
+
+  frame(rgba, delayCs) {
+    const { palette, indices } = quantize(rgba);
+    this.bytes.push(0x21, 0xf9, 4, 0x04);                        // graphic control: keep frame
+    this.u16(Math.max(2, delayCs));
+    this.bytes.push(0, 0);
+    this.bytes.push(0x2c); this.u16(0); this.u16(0); this.u16(this.w); this.u16(this.h);
+    this.bytes.push(0x87);                                       // local palette, 256 colours
+    for (let i = 0; i < 256; i++) this.bytes.push(...(palette[i] || [0, 0, 0]));
+    this.bytes.push(8);                                          // LZW minimum code size
+    const data = lzw(indices);
+    for (let i = 0; i < data.length; i += 255) {
+      const block = data.subarray(i, i + 255);
+      this.bytes.push(block.length);
+      for (const b of block) this.bytes.push(b);
+    }
+    this.bytes.push(0);
+  }
+  finish() { this.bytes.push(0x3b); return new Uint8Array(this.bytes); }
+}
+
+// Popularity quantizer: bucket colours to 5 bits per channel, keep the 256
+// most common buckets, map every bucket to its nearest kept colour.
+function quantize(rgba) {
+  const counts = new Uint32Array(32768), sums = new Float64Array(32768 * 3);
+  const n = rgba.length / 4, keys = new Uint16Array(n);
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    const k = ((rgba[p] >> 3) << 10) | ((rgba[p + 1] >> 3) << 5) | (rgba[p + 2] >> 3);
+    keys[i] = k; counts[k]++;
+    sums[k * 3] += rgba[p]; sums[k * 3 + 1] += rgba[p + 1]; sums[k * 3 + 2] += rgba[p + 2];
+  }
+  const used = [];
+  for (let k = 0; k < 32768; k++) if (counts[k]) used.push(k);
+  used.sort((a, b) => counts[b] - counts[a]);
+  const palette = used.slice(0, 256).map(k => [0, 1, 2].map(c => Math.round(sums[k * 3 + c] / counts[k])));
+  const map = new Int16Array(32768).fill(-1);
+  const indices = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const k = keys[i];
+    if (map[k] < 0) {
+      const r = ((k >> 10) << 3) + 4, g = (((k >> 5) & 31) << 3) + 4, b = ((k & 31) << 3) + 4;
+      let best = 0, bd = Infinity;
+      palette.forEach(([pr, pg, pb], j) => {
+        const d = (pr - r) ** 2 + (pg - g) ** 2 + (pb - b) ** 2;
+        if (d < bd) { bd = d; best = j; }
+      });
+      map[k] = best;
+    }
+    indices[i] = map[k];
+  }
+  return { palette, indices };
+}
+
+// GIF-flavoured LZW (8-bit symbols, variable code size up to 12 bits).
+function lzw(indices) {
+  const CLEAR = 256, EOI = 257;
+  const out = [];
+  let acc = 0, bits = 0, size = 9, next = EOI + 1;
+  const emit = code => {
+    acc |= code << bits; bits += size;
+    while (bits >= 8) { out.push(acc & 255); acc >>>= 8; bits -= 8; }
+  };
+  let dict = new Map();
+  emit(CLEAR);
+  let prefix = indices[0];
+  for (let i = 1; i < indices.length; i++) {
+    const k = indices[i], key = (prefix << 8) | k;
+    const hit = dict.get(key);
+    if (hit !== undefined) { prefix = hit; continue; }
+    emit(prefix);
+    if (next === 4096) {
+      emit(CLEAR);
+      dict = new Map(); size = 9; next = EOI + 1;
+    } else {
+      if (next >= 1 << size) size++;
+      dict.set(key, next++);
+    }
+    prefix = k;
+  }
+  emit(prefix);
+  emit(EOI);
+  if (bits > 0) out.push(acc & 255);
+  return new Uint8Array(out);
 }
 
 // ---------- editing on the canvas ----------
@@ -740,7 +890,7 @@ document.getElementById("del").onclick = () => sel.size && deleteSelected();
 document.getElementById("front").onclick = () => moveZ(+1);
 document.getElementById("back").onclick = () => moveZ(-1);
 document.getElementById("play").onclick = () => play();
-document.getElementById("export").onclick = () => play({ record: true });
+document.getElementById("export").onclick = () => exportAs(document.getElementById("fmt").value);
 
 const trans = document.getElementById("trans"), hold = document.getElementById("hold"), bg = document.getElementById("bg");
 // Hold and Morph belong to the current slide (Morph = time to morph into the next slide).
