@@ -6,7 +6,10 @@
 
 const W = 1280, H = 720, MIN = 10;
 const ACCENT = "#7aa2ff";
-const NUM_PROPS = ["x", "y", "w", "h", "rot", "round", "opacity", "size", "ax", "ay"];
+const NUM_PROPS = ["x", "y", "w", "h", "rot", "round", "opacity", "size", "ax", "ay", "inner", "sweep"];
+const PALETTE = ["#7aa2ff", "#ff9e64", "#7ee0a0", "#e6b450", "#f7768e", "#bb9af7", "#2ac3de", "#c0caf5"];
+const isChart = o => o.type === "pie" || o.type === "bar";
+const colorAt = (o, i) => o.colors?.[i] ?? PALETTE[i % PALETTE.length];
 
 const canvas = document.getElementById("stage");
 const ctx = canvas.getContext("2d");
@@ -23,8 +26,8 @@ let drag = null;
 
 function newScene() {
   return {
-    background: "#0f1115", transition: 1, hold: 0.6,
-    slides: [{ objects: [
+    background: "#0f1115",
+    slides: [{ hold: 0.6, transition: 1, objects: [
       { id: "title", type: "text", x: 640, y: 300, w: 0, h: 0, rot: 0, round: 0, ax: 0, ay: 0, fill: "#ffffff", opacity: 1, text: "Hello, 流星", size: 72 },
       { id: "dot", type: "box", x: 640, y: 440, w: 80, h: 80, rot: 0, round: 1, ax: 0, ay: 0, fill: "#7aa2ff", opacity: 1 },
     ] }],
@@ -55,6 +58,8 @@ function addObject(kind) {
   if (kind === "rect") o = { ...base, id: nextId("rect"), type: "box", w: 240, h: 140 };
   if (kind === "circle") o = { ...base, id: nextId("circle"), type: "box", w: 140, h: 140, round: 1, fill: "#7ee0a0" };
   if (kind === "text") o = { ...base, id: nextId("text"), type: "text", w: 0, h: 0, text: "Text", size: 56, fill: "#ffffff" };
+  if (kind === "pie") o = { ...base, id: nextId("pie"), type: "pie", w: 300, h: 300, values: [45, 30, 25], colors: PALETTE.slice(0, 3), inner: 0, sweep: 1 };
+  if (kind === "bar") o = { ...base, id: nextId("bars"), type: "bar", w: 420, h: 260, values: [3, 5, 2, 4], colors: PALETTE.slice(0, 4), sweep: 1 };
   slide().objects.push(o);
   sel = new Set([o.id]);
   changed();
@@ -89,7 +94,7 @@ const px = () => W / canvas.getBoundingClientRect().width;
 const HANDLES = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
 function handlesFor(o) {
   return HANDLES
-    .filter(([sx, sy]) => o.type === "box" || (sx && sy))       // text: corners only
+    .filter(([sx, sy]) => o.type !== "text" || (sx && sy))      // text: corners only
     .map(([sx, sy]) => ({ sx, sy, ...toWorld(o, (sx * o.w) / 2, (sy * o.h) / 2) }));
 }
 function rotHandle() {
@@ -129,6 +134,10 @@ function drawObject(c, o) {
     c.beginPath();
     c.roundRect(-o.w / 2, -o.h / 2, o.w, o.h, r);
     c.fill();
+  } else if (o.type === "pie") {
+    drawPie(c, o);
+  } else if (o.type === "bar") {
+    drawBars(c, o);
   } else if (o.type === "text") {
     c.font = `600 ${o.size}px system-ui, sans-serif`;
     c.textAlign = "center";
@@ -136,6 +145,50 @@ function drawObject(c, o) {
     c.fillText(o.text, 0, 0);
   }
   c.restore();
+}
+
+// Pie/donut: slices drawn clockwise from 12 o'clock (rot turns the whole pie).
+// sweep (0..1) reveals the pie like a clock hand; inner (0..1) makes a donut.
+function drawPie(c, o) {
+  const vals = o.values.map(v => Math.max(0, v));
+  const total = vals.reduce((a, b) => a + b, 0);
+  if (!total) return;
+  const rx = Math.abs(o.w) / 2, ry = Math.abs(o.h) / 2;
+  const inner = Math.max(0, Math.min(0.95, o.inner || 0));
+  const end = Math.max(0, Math.min(1, o.sweep ?? 1)) * Math.PI * 2;
+  c.save();
+  c.scale(1, ry / rx);                          // ellipse if w ≠ h
+  let a = 0;
+  vals.forEach((v, i) => {
+    const a1 = Math.min(a + (v / total) * Math.PI * 2, end);
+    if (a1 > a) {
+      c.beginPath();
+      c.arc(0, 0, rx, a - Math.PI / 2, a1 - Math.PI / 2);
+      if (inner) c.arc(0, 0, rx * inner, a1 - Math.PI / 2, a - Math.PI / 2, true);
+      else c.lineTo(0, 0);
+      c.closePath();
+      c.fillStyle = colorAt(o, i);
+      c.fill();
+    }
+    a += (v / total) * Math.PI * 2;
+  });
+  c.restore();
+}
+
+// Bars: evenly spaced in the w×h box, growing up from its bottom edge.
+// Heights are relative to the largest value; sweep (0..1) grows them in.
+function drawBars(c, o) {
+  const vals = o.values;
+  const max = Math.max(...vals.map(Math.abs), 1e-9);
+  const n = vals.length, slot = o.w / n, bw = slot * 0.7;
+  const grow = Math.max(0, Math.min(1, o.sweep ?? 1));
+  vals.forEach((v, i) => {
+    const bh = (Math.max(0, v) / max) * o.h * grow;
+    c.fillStyle = colorAt(o, i);
+    c.beginPath();
+    c.roundRect(-o.w / 2 + i * slot + (slot - bw) / 2, o.h / 2 - bh, bw, bh, Math.min(6, bw / 4, bh / 2));
+    c.fill();
+  });
 }
 
 function drawFrame(c, objects, scale = 1) {
@@ -236,7 +289,14 @@ function lerpObj(a, b, t) {
   for (const k of NUM_PROPS) {
     if (typeof a[k] === "number" && typeof b[k] === "number") o[k] = a[k] + (b[k] - a[k]) * t;
   }
-  o.fill = lerpColor(a.fill, b.fill, t);
+  if (a.fill && b.fill) o.fill = lerpColor(a.fill, b.fill, t);
+  // Charts: values and colours morph slice by slice / bar by bar. Missing
+  // entries count as 0, so added slices grow in and removed ones shrink away.
+  if (Array.isArray(a.values) && Array.isArray(b.values)) {
+    const n = Math.max(a.values.length, b.values.length);
+    o.values = Array.from({ length: n }, (_, i) => (a.values[i] ?? 0) + ((b.values[i] ?? 0) - (a.values[i] ?? 0)) * t);
+    o.colors = Array.from({ length: n }, (_, i) => lerpColor(colorAt(a, i), colorAt(b, i), t));
+  }
   // Move the anchor in a straight line and rebuild the centre from it, so
   // an object rotating about an off-centre anchor swings in an arc.
   const A = anchorOf(a), B = anchorOf(b);
@@ -268,14 +328,14 @@ function between(A, B, t) {
 }
 
 // Timeline: hold slide 0, morph 0→1, hold slide 1, ...
+// Each slide has its own hold, and its own morph duration into the next slide.
 function timeline() {
-  const n = scene.slides.length;
-  return n * scene.hold + (n - 1) * scene.transition;
+  return scene.slides.reduce((t, s, i, all) => t + s.hold + (i < all.length - 1 ? s.transition : 0), 0);
 }
 function frameAt(time) {
-  const { hold, transition } = scene;
   const slides = scene.slides;
   for (let i = 0; i < slides.length; i++) {
+    const { hold, transition } = slides[i];
     if (time < hold || i === slides.length - 1) return slides[i].objects;
     time -= hold;
     if (time < transition) return between(slides[i].objects, slides[i + 1].objects, ease(time / transition));
@@ -534,19 +594,26 @@ window.addEventListener("keydown", e => {
 
 const props = document.getElementById("props");
 const FIELDS = {
+  pie: [["id", "text"], ["values", "list"], ["colors", "colors"], ["sweep", "number", 0.05], ["inner", "number", 0.05], ["x", "number"], ["y", "number"], ["w", "number"], ["h", "number"], ["rot", "number"], ["opacity", "number", 0.05], ["ax", "number", 0.05], ["ay", "number", 0.05]],
+  bar: [["id", "text"], ["values", "list"], ["colors", "colors"], ["sweep", "number", 0.05], ["x", "number"], ["y", "number"], ["w", "number"], ["h", "number"], ["rot", "number"], ["opacity", "number", 0.05], ["ax", "number", 0.05], ["ay", "number", 0.05]],
   box: [["id", "text"], ["x", "number"], ["y", "number"], ["w", "number"], ["h", "number"], ["rot", "number"], ["round", "number", 0.05], ["fill", "color"], ["opacity", "number", 0.05], ["ax", "number", 0.05], ["ay", "number", 0.05]],
   text: [["id", "text"], ["text", "text"], ["x", "number"], ["y", "number"], ["size", "number"], ["rot", "number"], ["fill", "color"], ["opacity", "number", 0.05], ["ax", "number", 0.05], ["ay", "number", 0.05]],
 };
 const HINTS = {
   id: "Same id on the next slide = morph.",
   round: "0 = square corners, 1 = circle/pill.",
+  values: "Comma-separated numbers. Change them on the next slide and the chart morphs.",
+  colors: "Comma-separated hex colours, one per value (blank = default palette).",
+  sweep: "How much is drawn: 0 → 1 between slides = draw-in animation.",
+  inner: "Donut hole size: 0 = pie, 0.6 = donut.",
   ay: "Rotation anchor, as a fraction of w/h (0 = centre, ±0.5 = edge). Drag the orange marker (Alt-drag while it's at the centre). It snaps to corners and edges; hold Alt for free placement.",
 };
 
 // The value all selected objects share, or null when they differ.
 function shared(objs, key) {
+  const key2 = v => (Array.isArray(v) ? JSON.stringify(v) : v);
   const v = objs[0][key];
-  return objs.every(o => o[key] === v) ? v : null;
+  return objs.every(o => key2(o[key]) === key2(v)) ? v : null;
 }
 
 function renderProps() {
@@ -555,13 +622,15 @@ function renderProps() {
   const many = objs.length > 1;
   const fields = FIELDS[objs[0].type].filter(([key]) =>
     !(many && key === "id") && objs.every(o => FIELDS[o.type].some(f => f[0] === key)));
-  const title = many ? `${objs.length} objects` : objs[0].type === "box" ? "Shape" : "Text";
+  const NAMES = { box: "Shape", text: "Text", pie: "Pie chart", bar: "Bar chart" };
+  const title = many ? `${objs.length} objects` : NAMES[objs[0].type];
   props.innerHTML = `<h3>${title}</h3>`;
   for (const [key, type, step] of fields) {
     const label = document.createElement("label");
     label.textContent = key;
     const input = document.createElement("input");
-    input.type = type;
+    input.type = type === "list" || type === "colors" ? "text" : type;
+    input.dataset.kind = type;
     input.dataset.key = key;
     if (step) input.step = step;
     label.append(input);
@@ -581,7 +650,9 @@ function syncProps(force = false) {
   if (!objs.length) return;
   props.querySelectorAll("input").forEach(i => {
     if (!force && document.activeElement === i) return;
-    const v = shared(objs, i.dataset.key);
+    let v = shared(objs, i.dataset.key);
+    if (i.dataset.kind === "colors" && v === undefined) v = [];
+    if (Array.isArray(v)) v = v.join(", ");
     if (i.type === "color") i.value = v ?? objs[0][i.dataset.key];
     else { i.value = v ?? ""; i.placeholder = v === null ? "mixed" : ""; }
   });
@@ -596,6 +667,18 @@ function setProp(key, input) {
     if (!v || clash) return;
     o.id = v;
     sel = new Set([v]);
+  } else if (input.dataset.kind === "list") {
+    const v = input.value.split(/[\s,]+/).filter(Boolean).map(Number);
+    const bad = !v.length || v.some(n => Number.isNaN(n) || n < 0);
+    input.classList.toggle("bad", bad);
+    if (bad) return;
+    objs.forEach(o => (o[key] = v));
+  } else if (input.dataset.kind === "colors") {
+    const v = input.value.split(/[\s,]+/).filter(Boolean);
+    const bad = v.some(c => !/^#[0-9a-f]{6}$/i.test(c));
+    input.classList.toggle("bad", bad);
+    if (bad) return;
+    objs.forEach(o => (v.length ? (o[key] = v) : delete o[key]));
   } else if (input.type === "number") {
     const v = parseFloat(input.value);
     if (Number.isNaN(v)) return;
@@ -621,6 +704,10 @@ function renderSlides() {
     drawFrame(c.getContext("2d"), s.objects, 0.25);
     const n = document.createElement("span");
     n.textContent = i + 1;
+    const t = document.createElement("em");
+    t.textContent = `${s.hold}s` + (i < scene.slides.length - 1 ? ` → ${s.transition}s` : "");
+    t.title = "Hold, then morph into the next slide";
+    div.append(t);
     div.append(c, n);
     div.onclick = () => { cur = i; sel = new Set(); changed({ save: false }); };
     slideList.append(div);
@@ -635,7 +722,7 @@ function duplicateSlide() {
 
 document.getElementById("dupSlide").onclick = duplicateSlide;
 document.getElementById("newSlide").onclick = () => {
-  scene.slides.splice(cur + 1, 0, { objects: [] });
+  scene.slides.splice(cur + 1, 0, { hold: slide().hold, transition: slide().transition, objects: [] });
   cur++; sel = new Set();
   changed();
 };
@@ -656,8 +743,16 @@ document.getElementById("play").onclick = () => play();
 document.getElementById("export").onclick = () => play({ record: true });
 
 const trans = document.getElementById("trans"), hold = document.getElementById("hold"), bg = document.getElementById("bg");
-trans.oninput = () => { const v = parseFloat(trans.value); if (v > 0) { scene.transition = v; changed({ keepProps: true }); } };
-hold.oninput = () => { const v = parseFloat(hold.value); if (v >= 0) { scene.hold = v; changed({ keepProps: true }); } };
+// Hold and Morph belong to the current slide (Morph = time to morph into the next slide).
+trans.oninput = () => { const v = parseFloat(trans.value); if (v > 0) { slide().transition = v; changed({ keepProps: true }); } };
+hold.oninput = () => { const v = parseFloat(hold.value); if (v >= 0) { slide().hold = v; changed({ keepProps: true }); } };
+function syncTiming() {
+  const last = cur === scene.slides.length - 1;
+  if (document.activeElement !== hold) hold.value = slide().hold;
+  if (document.activeElement !== trans) trans.value = slide().transition;
+  trans.disabled = last;
+  trans.title = last ? "Last slide: nothing to morph into" : "Morph from this slide into the next";
+}
 bg.oninput = () => { scene.background = bg.value; changed({ keepProps: true }); };
 
 // ---------- saving ----------
@@ -669,6 +764,7 @@ let saveTimer = null;
 function changed({ save = true, keepProps = false } = {}) {
   render();
   renderSlides();
+  syncTiming();
   if (keepProps) syncProps(); else renderProps();
   if (!save) return;
   setStatus("Unsaved");
@@ -692,8 +788,13 @@ async function load() {
   }
   // Scenes saved before anchors existed
   scene.slides.forEach(s => s.objects.forEach(o => { o.ax ??= 0; o.ay ??= 0; }));
-  trans.value = scene.transition;
-  hold.value = scene.hold;
+  // Scenes saved when hold/morph were global: copy them onto every slide.
+  for (const s of scene.slides) {
+    s.hold ??= scene.hold ?? 0.6;
+    s.transition ??= scene.transition ?? 1;
+  }
+  delete scene.hold;
+  delete scene.transition;
   bg.value = scene.background;
   changed({ save: false });
 }

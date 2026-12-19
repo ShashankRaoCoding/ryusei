@@ -32,6 +32,17 @@ Objects with the same `id` on consecutive slides morph; objects only on one side
 | Duplicate | Ctrl+D objects (new ids, so they fade in), Ctrl+Shift+D slide (same ids, so they morph) |
 | Copy to another slide | Ctrl+C, switch slide, Ctrl+V; the id is kept if free, so it morphs |
 | Nudge | Arrow keys (Shift = 10 px) |
+| Timing | Hold and Morph → in the toolbar belong to the current slide: how long it stays, then how long it takes to morph into the next. Shown on each thumbnail |
+
+## Charts
+
+**◔ Pie** and **▮ Bars** are objects like any other, so they morph by id. Edit them in the properties panel:
+
+- `values`: comma-separated numbers. Change them on the next slide and slices resize / bars grow or shrink. Extra values grow in from 0; removed ones shrink away.
+- `colors`: comma-separated hex colours, one per value (blank = default palette). Colours blend during the morph.
+- `sweep`: 0–1, how much is drawn. 0 on one slide and 1 on the next = draw-in (pie sweeps round, bars grow up).
+- `inner` (pie): donut hole, 0 = pie, ~0.6 = donut.
+
 
 ## Layout
 
