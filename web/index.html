@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ryusei</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="toolbar">
+    <span class="brand">流星 ryusei</span>
+    <div class="group">
+      <button data-add="rect">▭ Rect</button>
+      <button data-add="circle">◯ Circle</button>
+      <button data-add="text">T Text</button>
+    </div>
+    <div class="group">
+      <button id="front" title="Bring to front">Front</button>
+      <button id="back" title="Send to back">Back</button>
+      <button id="del" title="Delete object (Del)">Delete</button>
+    </div>
+    <div class="group">
+      <label>Morph <input id="trans" type="number" min="0.1" step="0.1"> s</label>
+      <label>Hold <input id="hold" type="number" min="0" step="0.1"> s</label>
+      <label>Bg <input id="bg" type="color"></label>
+    </div>
+    <div class="group right">
+      <button id="play" class="primary">▶ Play</button>
+      <button id="export">⬇ WebM</button>
+      <span id="status"></span>
+    </div>
+  </header>
+
+  <main>
+    <aside class="slides">
+      <div id="slideList"></div>
+      <div class="slide-actions">
+        <button id="dupSlide" title="Duplicate slide: same IDs, so objects morph">⧉ Duplicate</button>
+        <button id="newSlide">＋ Empty</button>
+        <button id="delSlide">✕ Delete</button>
+      </div>
+    </aside>
+
+    <section class="stage">
+      <canvas id="stage"></canvas>
+      <p class="hint">Duplicate a slide, then move/resize/recolour objects. Objects with the same <b>id</b> morph; others fade.</p>
+    </section>
+
+    <aside class="props" id="props">
+      <p class="empty">Select an object</p>
+    </aside>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
