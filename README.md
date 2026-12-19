@@ -20,6 +20,19 @@ Open http://127.0.0.1:8407. The scene autosaves to `scene.json`.
 
 Objects with the same `id` on consecutive slides morph; objects only on one side fade in or out. Rename an id to link two different objects. A rect and a circle are the same `box` type (`round` 0 → 1), so they morph into each other smoothly. Changed text crossfades along the morph path.
 
+## Editing
+
+| Action | How |
+|---|---|
+| Multi-select | Shift/Ctrl-click, or drag a box on empty canvas; Ctrl+A selects all, Esc clears |
+| Edit several at once | The properties panel applies to every selected object ("mixed" = values differ) |
+| Resize | Drag a handle: the opposite edge/corner stays put. Alt = from centre, Shift = keep ratio (text always keeps ratio) |
+| Rotate | Drag the round handle above the selection; Shift snaps to 15°. Groups rotate around their centre |
+| Rotation anchor | Drag the orange marker (Alt-drag while it's at the centre); it snaps to corners/edges, Alt for free placement. Morphs swing around the anchor |
+| Duplicate | Ctrl+D objects (new ids, so they fade in), Ctrl+Shift+D slide (same ids, so they morph) |
+| Copy to another slide | Ctrl+C, switch slide, Ctrl+V; the id is kept if free, so it morphs |
+| Nudge | Arrow keys (Shift = 10 px) |
+
 ## Layout
 
 - `main.go` serves the embedded `web/` folder and loads/saves `GET|PUT /api/scene`
