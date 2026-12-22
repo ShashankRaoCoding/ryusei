@@ -360,6 +360,7 @@ function download(blob, ext) {
 
 function exportAs(fmt) {
   if (fmt === "gif") return exportGif();
+  if (fmt === "pptx") return exportPptx();       // pptx.js
   const type = VIDEO[fmt].find(t => MediaRecorder.isTypeSupported(t));
   if (!type) return setStatus(`${fmt.toUpperCase()} not supported in this browser`);
   play({ record: { type, ext: fmt } });
@@ -407,23 +408,7 @@ async function exportGif() {
   playing = true;
   try {
     scene.slides.forEach(s => s.objects.forEach(o => o.type === "text" && measureText(o)));
-    const off = document.createElement("canvas");
-    off.width = GIF_W; off.height = GIF_H;
-    const octx = off.getContext("2d", { willReadFrequently: true });
-    const gif = new GifWriter(GIF_W, GIF_H);
-    const total = timeline(), n = Math.max(1, Math.round(total * GIF_FPS));
-    let pending = null, last = null;            // frame waiting for its delay
-    for (let i = 0; i <= n; i++) {
-      const objs = frameAt(Math.min(i / GIF_FPS, total));
-      if (objs === last && pending) { pending.delay += 100 / GIF_FPS; continue; }   // same slide still holding
-      if (pending) gif.frame(pending.pixels, Math.round(pending.delay));
-      drawFrame(octx, objs, GIF_W / W);
-      pending = { pixels: octx.getImageData(0, 0, GIF_W, GIF_H).data, delay: 100 / GIF_FPS };
-      last = objs;
-      if (i % 5 === 0) { setStatus(`GIF ${Math.round((i / n) * 100)}%`); await new Promise(r => setTimeout(r)); }
-    }
-    gif.frame(pending.pixels, Math.round(pending.delay));
-    download(new Blob([gif.finish()], { type: "image/gif" }), "gif");
+    download(new Blob([await renderGif()], { type: "image/gif" }), "gif");
     setStatus("Exported");
   } finally {
     playing = false;
@@ -431,15 +416,37 @@ async function exportGif() {
   }
 }
 
+async function renderGif({ w = GIF_W, h = GIF_H, loop = true } = {}) {
+  const off = document.createElement("canvas");
+  off.width = w; off.height = h;
+  const octx = off.getContext("2d", { willReadFrequently: true });
+  const gif = new GifWriter(w, h, loop);
+  const total = timeline(), n = Math.max(1, Math.round(total * GIF_FPS));
+  let pending = null, last = null;            // frame waiting for its delay
+  for (let i = 0; i <= n; i++) {
+    const objs = frameAt(Math.min(i / GIF_FPS, total));
+    if (objs === last && pending) { pending.delay += 100 / GIF_FPS; continue; }   // same slide still holding
+    if (pending) gif.frame(pending.pixels, Math.round(pending.delay));
+    drawFrame(octx, objs, w / W);
+    pending = { pixels: octx.getImageData(0, 0, w, h).data, delay: 100 / GIF_FPS };
+    last = objs;
+    if (i % 5 === 0) { setStatus(`GIF ${Math.round((i / n) * 100)}%`); await new Promise(r => setTimeout(r)); }
+  }
+  gif.frame(pending.pixels, Math.round(pending.delay));
+  return gif.finish();
+}
+
 class GifWriter {
-  constructor(w, h) {
+  constructor(w, h, loop = true) {
     this.w = w; this.h = h;
     this.bytes = [];
     this.put("GIF89a");
     this.u16(w); this.u16(h);
     this.bytes.push(0, 0, 0);                                     // no global palette
-    this.bytes.push(0x21, 0xff, 11); this.put("NETSCAPE2.0");     // loop forever
-    this.bytes.push(3, 1, 0, 0, 0);
+    if (loop) {
+      this.bytes.push(0x21, 0xff, 11); this.put("NETSCAPE2.0");   // loop forever
+      this.bytes.push(3, 1, 0, 0, 0);
+    }
   }
   put(str) { for (const ch of str) this.bytes.push(ch.charCodeAt(0)); }
   u16(v) { this.bytes.push(v & 255, (v >> 8) & 255); }
