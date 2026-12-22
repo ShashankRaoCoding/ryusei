@@ -4,6 +4,7 @@
 // Uses the scene, drawing and GIF code in app.js; no libraries.
 
 const PPTX_FPS = 60, PPTX_SCALE = 1.5;          // 1280×720 scene → 1920×1080 video
+const PPTX_SETTLE = 10;                          // frames encoded per hold, so the still sharpens up
 
 async function exportPptx() {
   if (playing) return;
@@ -46,8 +47,8 @@ async function renderMp4(config) {
   const octx = off.getContext("2d", { willReadFrequently: true });
   const samples = [];
   const colorSpace = { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false };
-  let pixels = null, last = null;
-  let decoder = null, failure = null, poster = null;
+  let pixels = null, last = null, still = 0, lastKey = -Infinity;
+  let decoder = null, failure = null, poster = null, frames = 0;
   const encoder = new VideoEncoder({
     output(chunk, meta) {
       if (meta?.decoderConfig) decoder = meta.decoderConfig;
@@ -60,16 +61,21 @@ async function renderMp4(config) {
   try {
     encoder.configure(config);
     const total = timeline(), n = Math.max(1, Math.round(total * PPTX_FPS));
+    frames = n + 1;
     for (let i = 0; i <= n; i++) {
       const objs = frameAt(Math.min(i / PPTX_FPS, total));
-      if (objs !== last) {                                        // unchanged during a hold
+      // Frames in a hold are identical: after a few, let the last one stay up.
+      still = objs === last ? still + 1 : 0;
+      if (still >= PPTX_SETTLE && i < n) continue;
+      if (!still) {
         drawFrame(octx, objs, PPTX_SCALE);
         pixels = toI420(octx.getImageData(0, 0, off.width, off.height));
         last = objs;
       }
       if (i === 0) poster = await new Promise(r => off.toBlob(r, "image/png"));
       const frame = new VideoFrame(pixels, { format: "I420", codedWidth: off.width, codedHeight: off.height, colorSpace, timestamp: Math.round((i * 1e6) / PPTX_FPS), duration: Math.round(1e6 / PPTX_FPS) });
-      encoder.encode(frame, { keyFrame: i % (PPTX_FPS * 2) === 0 });
+      encoder.encode(frame, { keyFrame: i - lastKey >= PPTX_FPS * 2 });
+      if (i - lastKey >= PPTX_FPS * 2) lastKey = i;
       frame.close();
       if (i % 15 === 0) { setStatus(`PPTX ${Math.round((i / n) * 100)}%`); await new Promise(r => setTimeout(r)); }
       while (encoder.encodeQueueSize > 8 && !failure) await new Promise(r => setTimeout(r, 2));
@@ -81,30 +87,42 @@ async function renderMp4(config) {
     if (encoder.state !== "closed") encoder.close();
   }
   return {
-    mp4: writeMp4(samples, decoder, config.width, config.height, PPTX_FPS),
+    mp4: writeMp4(samples, decoder, config.width, config.height, PPTX_FPS, frames),
     poster: new Uint8Array(await poster.arrayBuffer()),
-    ms: Math.round((samples.length * 1000) / PPTX_FPS),
+    ms: Math.round((frames * 1000) / PPTX_FPS),
   };
 }
 
 // RGBA → planar YUV 4:2:0, BT.709 limited range: what video players expect.
 // Left to itself, Chrome encodes a canvas as full range, which players that
 // ignore the flag show with crushed blacks.
+// Slides are mostly flat colour, so a 2×2 block that repeats the previous
+// one reuses its result.
 function toI420({ data, width: w, height: h }) {
+  const px = new Uint32Array(data.buffer);                        // one RGBA pixel per entry
   const out = new Uint8Array(w * h * 1.5);
-  let y = 0, u = w * h, v = u + (w * h) / 4;
-  for (let p = 0; p < data.length; p += 4) {
-    out[y++] = 16.5 + 0.18259 * data[p] + 0.61423 * data[p + 1] + 0.06201 * data[p + 2];
-  }
-  const row = w * 4;
+  const luma = c => (16.5 + 0.18259 * (c & 255) + 0.61423 * ((c >> 8) & 255) + 0.06201 * ((c >> 16) & 255)) | 0;
+  let u = w * h, v = u + (w * h) / 4;
+  let flat = -1, Y = 0, U = 0, V = 0;                             // the last single-colour block
   for (let j = 0; j < h; j += 2) {
-    for (let p = j * row, end = p + row; p < end; p += 8) {       // average each 2×2 block
-      const q = p + row;
-      const r = (data[p] + data[p + 4] + data[q] + data[q + 4]) / 4;
-      const g = (data[p + 1] + data[p + 5] + data[q + 1] + data[q + 5]) / 4;
-      const b = (data[p + 2] + data[p + 6] + data[q + 2] + data[q + 6]) / 4;
-      out[u++] = 128.5 - 0.10064 * r - 0.33857 * g + 0.43922 * b;
-      out[v++] = 128.5 + 0.43922 * r - 0.39894 * g - 0.04027 * b;
+    for (let p = j * w, end = p + w; p < end; p += 2, u++, v++) {
+      const q = p + w, a = px[p], b = px[p + 1], c = px[q], d = px[q + 1];
+      const same = a === b && a === c && a === d;
+      if (!same || a !== flat) {
+        const r = ((a & 255) + (b & 255) + (c & 255) + (d & 255)) / 4;
+        const g = (((a >> 8) & 255) + ((b >> 8) & 255) + ((c >> 8) & 255) + ((d >> 8) & 255)) / 4;
+        const l = (((a >> 16) & 255) + ((b >> 16) & 255) + ((c >> 16) & 255) + ((d >> 16) & 255)) / 4;
+        const cb = 128.5 - 0.10064 * r - 0.33857 * g + 0.43922 * l;
+        const cr = 128.5 + 0.43922 * r - 0.39894 * g - 0.04027 * l;
+        if (!same) {
+          out[p] = luma(a); out[p + 1] = luma(b); out[q] = luma(c); out[q + 1] = luma(d);
+          out[u] = cb; out[v] = cr;
+          continue;
+        }
+        flat = a; Y = luma(a); U = cb; V = cr;
+      }
+      out[p] = out[p + 1] = out[q] = out[q + 1] = Y;
+      out[u] = U; out[v] = V;
     }
   }
   return out;
@@ -128,16 +146,18 @@ const box = (type, ...parts) => {
   return joinBytes([be32(body.length + 8), utf8(type), body]);
 };
 
-// samples are in decode order: { data, key, frame }, frame = display position.
-function writeMp4(samples, decoder, w, h, fps) {
-  const n = samples.length, TICK = 1000, scale = fps * TICK, duration = n * TICK;
-  const ms = Math.round((n * 1000) / fps);
+// samples are in decode order: { data, key, frame }, frame = when it shows.
+// Each one stays up until the next; the video is `frames` long in total.
+function writeMp4(samples, decoder, w, h, fps, frames) {
+  const n = samples.length, TICK = 1000, scale = fps * TICK, duration = frames * TICK;
+  const ms = Math.round((frames * 1000) / fps);
+  const times = samples.map(s => s.frame).sort((a, b) => a - b);
   const matrix = be32(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000);
 
   // Encoders may reorder frames (B-frames): store the offset from decode to
   // display time, and an edit list that skips the resulting initial delay.
-  const delay = Math.max(...samples.map((s, i) => i - s.frame));
-  const ctts = delay ? [box("ctts", be32(0, n, ...samples.flatMap((s, i) => [1, (s.frame - i + delay) * TICK])))] : [];
+  const delay = Math.max(...samples.map((s, i) => times[i] - s.frame));
+  const ctts = delay ? [box("ctts", be32(0, n, ...samples.flatMap((s, i) => [1, (s.frame - times[i] + delay) * TICK])))] : [];
 
   const avcC = decoder.description;
   const config = ArrayBuffer.isView(avcC) ? new Uint8Array(avcC.buffer, avcC.byteOffset, avcC.byteLength) : new Uint8Array(avcC);
@@ -159,7 +179,7 @@ function writeMp4(samples, decoder, w, h, fps) {
           box("dinf", box("dref", be32(0, 1), box("url ", be32(1)))),
           box("stbl",
             box("stsd", be32(0, 1), avc1),
-            box("stts", be32(0, 1, n, TICK)),
+            box("stts", be32(0, n, ...times.flatMap((t, i) => [1, ((times[i + 1] ?? frames) - t) * TICK]))),
             ...ctts,
             box("stss", be32(0, keys.length, ...keys)),
             box("stsc", be32(0, 1, 1, n, 1)),
